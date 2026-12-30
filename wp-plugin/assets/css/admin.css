@@ -1,0 +1,123 @@
+/* Ads Tracking Toolkit — admin dashboard and event log styles. */
+
+.att-admin .att-stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 12px;
+	margin: 16px 0 20px;
+	max-width: 1000px;
+}
+
+.att-admin .att-stat {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 14px 16px;
+	background: #fff;
+	border: 1px solid #dcdcde;
+	border-left: 4px solid #2271b1;
+	border-radius: 4px;
+}
+
+.att-admin .att-stat-delivered {
+	border-left-color: #00a32a;
+}
+
+.att-admin .att-stat-partial {
+	border-left-color: #dba617;
+}
+
+.att-admin .att-stat-failed {
+	border-left-color: #d63638;
+}
+
+.att-admin .att-stat-pending {
+	border-left-color: #72aee6;
+}
+
+.att-admin .att-stat-value {
+	font-size: 26px;
+	font-weight: 600;
+	line-height: 1.2;
+	color: #1d2327;
+}
+
+.att-admin .att-stat-label {
+	font-size: 12px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: #646970;
+}
+
+.att-admin .att-actions {
+	display: flex;
+	gap: 8px;
+	margin: 0 0 24px;
+}
+
+.att-admin .att-tabs {
+	float: none;
+	margin: 12px 0 8px;
+}
+
+.att-admin .att-table {
+	margin-top: 8px;
+}
+
+.att-admin .att-event-id {
+	font-size: 11px;
+	word-break: break-all;
+	white-space: normal;
+}
+
+.att-admin .att-error {
+	margin-top: 4px;
+	max-width: 420px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	color: #b32d2e;
+}
+
+.att-admin .att-empty {
+	padding: 12px 0;
+	color: #646970;
+}
+
+.att-badge {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 10px;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.6;
+	background: #f0f0f1;
+	color: #3c434a;
+	white-space: nowrap;
+}
+
+.att-badge-delivered {
+	background: #edfaef;
+	color: #008a20;
+}
+
+.att-badge-partial {
+	background: #fcf9e8;
+	color: #8a6d00;
+}
+
+.att-badge-failed {
+	background: #fcf0f1;
+	color: #b32d2e;
+}
+
+.att-badge-pending {
+	background: #f0f6fc;
+	color: #2271b1;
+}
+
+.att-badge-skipped {
+	background: #f6f7f7;
+	color: #646970;
+}

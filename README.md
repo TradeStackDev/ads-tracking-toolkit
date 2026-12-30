@@ -26,14 +26,14 @@ Browser-based ad tracking is broken. iOS privacy changes, ad blockers, and cooki
 ## Architecture
 
 ```
-Browser                    Your Server                  Ad Platforms
-─────────                  ───────────                  ────────────
-Meta Pixel (thin)    →     Python Event Server    →     Meta CAPI
-Google gtag (thin)   →     (deduplication layer)  →     Google Enhanced Conv
-GTM dataLayer        →     WordPress REST API     →     GA4 Measurement API
+Browser                       WordPress                       Event Server                 Ad Platforms
+─────────                     ───────────                     ────────────                 ────────────
+Meta Pixel (thin)             WooCommerce hooks     ──────►   FastAPI /events    ──────►    Meta CAPI
+Google gtag (thin)            REST API /event       ──────►   (dedupe, hash,     ──────►    Google Ads
+GTM dataLayer                 (browser/GTM fallback)           retries, log)                Enhanced Conversions
 ```
 
-The browser pixel fires a lightweight event. Your server receives it, enriches it with server-side data (email hash, phone hash, order value), deduplicates it, and forwards it to the ad platform APIs.
+WooCommerce hooks send events server-side from WordPress to the FastAPI event server, which normalizes and hashes customer data, deduplicates by `event_id`, retries failed deliveries with exponential backoff, logs the outcome, and forwards to Meta CAPI and Google Ads Enhanced Conversions. The browser pixel and gtag fire with matching event IDs so Meta deduplicates browser + server events, and a REST endpoint (`POST /wp-json/ads-tracking/v1/event`) accepts browser events from GTM or the built-in fallback.
 
 ---
 
@@ -41,19 +41,21 @@ The browser pixel fires a lightweight event. Your server receives it, enriches i
 
 ### 1. WordPress Plugin (`/wp-plugin`)
 Handles the WordPress-side of tracking:
-- WooCommerce purchase, add-to-cart, and checkout events
-- WordPress user data hashing (email, phone) for CAPI matching
-- REST API endpoint that receives browser events from GTM
-- Admin dashboard showing event delivery status
+- Server-side WooCommerce ViewContent, AddToCart, InitiateCheckout and Purchase events
+- Browser Meta Pixel + gtag base code and a thin script sharing deterministic event IDs
+- Purchase dataLayer push for GTM / GA4 and a REST Purchase fallback
+- Customer data hashing (email, phone, name, address) matching the event server
+- REST API endpoint (`ads-tracking/v1/event`) that receives browser events from GTM
+- Admin dashboard and Event Log showing delivery status per platform
 
 ### 2. Python Event Server (`/event-server`)
 FastAPI microservice that handles server-to-server delivery:
-- Receives events from WordPress REST API
-- Deduplicates browser + server events using `event_id`
-- Enriches events with IP, user agent, and server-side data
-- Forwards to Meta CAPI and Google Enhanced Conversions APIs
-- Retry logic with exponential backoff on API failures
-- Event log with delivery status and error tracking
+- Receives events from the WordPress plugin (`POST /events`, optional `X-ATT-Secret`)
+- Deduplicates events using `event_id` (unique DB constraint + in-process TTL cache)
+- Normalizes and SHA-256 hashes email, phone, name and address data for Meta & Google
+- Forwards to Meta CAPI and Google Ads Enhanced Conversions APIs
+- Retry logic with exponential backoff on API failures, plus a manual retry endpoint
+- Event log, stats and filtering endpoints for delivery status and error tracking
 
 ---
 
@@ -61,19 +63,21 @@ FastAPI microservice that handles server-to-server delivery:
 
 ### WordPress Plugin
 
+No build step is required — the plugin loads its PHP classes and vanilla JS/CSS directly.
+
 ```bash
-cd wp-content/plugins/
 git clone https://github.com/TradeStackDev/ads-tracking-toolkit.git
-cd ads-tracking-toolkit
-composer install
-npm run build
-# Activate in WP Admin → Plugins
+cp -r ads-tracking-toolkit/wp-plugin wp-content/plugins/ads-tracking-toolkit
+# Activate "Ads Tracking Toolkit" in WP Admin → Plugins
 ```
 
 Configure under **Settings → Ads Tracking**:
+- Event server URL + shared secret (`X-ATT-Secret`)
 - Meta Pixel ID + Conversions API access token
 - Google Ads conversion ID + label
-- Event server URL
+- Which WooCommerce events to send (ViewContent, AddToCart, InitiateCheckout, Purchase)
+
+Delivery status is visible under **Ads Tracking → Event Log** in WP Admin.
 
 ### Python Event Server
 
@@ -89,16 +93,26 @@ cp .env.example .env
 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
+Run the test suite (34 tests, no live API credentials needed):
+
+```bash
+pytest -q
+```
+
 ---
 
 ## Meta CAPI Integration
 
 ```python
+import os
+import time
+
 from app.capi import MetaCAPIClient
+from app.hashing import hash_email, hash_phone
 
 client = MetaCAPIClient(
     pixel_id=os.getenv("META_PIXEL_ID"),
-    access_token=os.getenv("META_CAPI_TOKEN")
+    access_token=os.getenv("META_CAPI_TOKEN"),
 )
 
 # Send a Purchase event
@@ -129,12 +143,18 @@ await client.send_event({
 ## Google Enhanced Conversions
 
 ```python
+import os
+
 from app.google import GoogleEnhancedConversions
+from app.hashing import hash_email, hash_phone
 
 gec = GoogleEnhancedConversions(
     customer_id=os.getenv("GOOGLE_ADS_CUSTOMER_ID"),
-    conversion_action_id=os.getenv("GOOGLE_ADS_CONVERSION_ID"),
+    conversion_action_id=os.getenv("GOOGLE_ADS_CONVERSION_ACTION_ID"),
     developer_token=os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN"),
+    client_id=os.getenv("GOOGLE_ADS_CLIENT_ID"),
+    client_secret=os.getenv("GOOGLE_ADS_CLIENT_SECRET"),
+    refresh_token=os.getenv("GOOGLE_ADS_REFRESH_TOKEN"),
 )
 
 await gec.upload_conversion({
@@ -152,50 +172,57 @@ await gec.upload_conversion({
 
 ## Event Deduplication
 
-Both Meta and Google require an `event_id` to deduplicate browser + server events. The toolkit handles this automatically:
+Meta deduplicates browser + server events by `event_id` (and Google Ads by `order_id`). The toolkit uses deterministic IDs so the same conversion is never counted twice:
 
 ```php
-// WordPress plugin generates a unique event_id per conversion
-$event_id = 'purchase_' . $order_id . '_' . time();
+// Deterministic event_id shared by the browser pixel and the server delivery
+$event_id = 'purchase_' . $order->get_order_number(); // e.g. purchase_12345
 
-// Fires in browser pixel
+// Browser pixel (same event_id -> Meta deduplicates against the server event)
 fbq('track', 'Purchase', $purchase_data, ['eventID' => $event_id]);
 
-// Also sends to Python server with same event_id
-wp_remote_post($event_server_url, ['body' => json_encode([
-    'event_name' => 'Purchase',
-    'event_id'   => $event_id,
-    'order_id'   => $order_id,
-    ...
-])]);
+// WooCommerce hook sends the same event_id to the Python event server,
+// which also deduplicates repeated event_ids in its database:
+// POST {event_server_url}/events
+// { "event_name": "Purchase", "event_id": "purchase_12345", "order_id": "12345", ... }
 ```
+
+The browser thank-you page also posts a fallback Purchase to
+`POST /wp-json/ads-tracking/v1/event` with the same `event_id`; if the payment hook
+already delivered it, the event server returns the existing record instead of
+re-sending. ViewContent uses a per-session ID (`view_content_{product}_{session}`),
+AddToCart uses `add_to_cart_{cart_item_key}`, and InitiateCheckout uses
+`initiate_checkout_{order_number}`.
 
 ---
 
 ## Admin Dashboard
 
-The WordPress plugin includes an event log dashboard showing:
+The WordPress plugin adds an **Ads Tracking** menu with a dashboard summary and an **Event Log** submenu showing:
 
 | Column | Description |
 |--------|-------------|
-| Event | Purchase, AddToCart, Lead, etc. |
+| Event / Event ID | Purchase, AddToCart, Lead, etc. plus the deduplication ID |
 | Order ID | Associated WooCommerce order |
-| Meta Status | Delivered / Failed / Pending |
-| Google Status | Delivered / Failed / Pending |
-| Timestamp | When event was received |
-| Retry Count | Number of delivery attempts |
+| Status | Overall: Delivered / Partial / Failed / Pending |
+| Meta Status | Delivered / Failed / Pending / Skipped |
+| Google Status | Delivered / Failed / Pending / Skipped |
+| Timestamp (UTC) | When the event was received |
+| Retry Count | Number of retry attempts made by the event server |
+
+The log is filterable by status and paginated. Delivery errors are shown inline under the event ID.
 
 ---
 
 ## GTM Setup
 
-The plugin outputs a dataLayer push for every WooCommerce event, making GTM integration straightforward:
+The plugin pushes a GA4-style `purchase` event to `window.dataLayer` on the order-received page (once per order per session), making GTM integration straightforward:
 
 ```javascript
 // Auto-pushed by plugin on purchase
 dataLayer.push({
   event: 'purchase',
-  event_id: 'purchase_12345_1716830400',
+  event_id: 'purchase_12345',
   ecommerce: {
     transaction_id: '12345',
     value: 149.99,

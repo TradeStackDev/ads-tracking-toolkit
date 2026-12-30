@@ -1,0 +1,20 @@
+{
+  "name": "tradestackdev/ads-tracking-toolkit",
+  "description": "Server-side conversion tracking for Meta Conversions API and Google Ads Enhanced Conversions — WordPress + WooCommerce plugin.",
+  "type": "wordpress-plugin",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Adam Johnson",
+      "homepage": "https://tradestackdev.com"
+    }
+  ],
+  "require": {
+    "php": ">=8.1"
+  },
+  "autoload": {
+    "classmap": [
+      "includes/"
+    ]
+  }
+}
